@@ -10,22 +10,32 @@ namespace TranscribeApp.Services
         private readonly AppConfig _config;
         private readonly SpeechClient _client;
         private readonly ConcurrentQueue<byte[]> _audioBuffer;
+        private readonly IAdvancedSpeakerRecognitionService? _advancedRecognition;
         private CancellationTokenSource? _streamingCts;
         private Task? _streamingTask;
         private bool _disposed;
         private bool _isStreamingActive;
 
+        // Audio chunk collection for advanced recognition
+        private readonly List<byte[]> _audioChunksForRecognition = new();
+        private readonly object _audioChunkLock = new object();
+        private int _audioChunkCounter = 0;
+
         public event EventHandler<string>? TranscriptionReceived;
         public event EventHandler<string>? FinalTranscriptionReceived;
+        public event EventHandler<SpeakerDiarizedTranscriptionEventArgs>? DiarizedTranscriptionReceived;
 
-        public GoogleSpeechService(AppConfig config)
+        public GoogleSpeechService(AppConfig config, IAdvancedSpeakerRecognitionService? advancedRecognition = null)
         {
             _config = config;
             _audioBuffer = new ConcurrentQueue<byte[]>();
+            _advancedRecognition = advancedRecognition;
 
             // Initialize Google Cloud Speech client
             Environment.SetEnvironmentVariable("GOOGLE_APPLICATION_CREDENTIALS", _config.GoogleCloud.CredentialsPath);
             _client = SpeechClient.Create();
+
+            Console.WriteLine($"🎤 GoogleSpeechService initialized with {(advancedRecognition != null ? "advanced" : "standard")} recognition");
         }
 
         public async Task StartStreamingAsync()
@@ -49,6 +59,22 @@ namespace TranscribeApp.Services
             if (_disposed || audioData == null || audioData.Length == 0) return;
 
             _audioBuffer.Enqueue(audioData);
+
+            // Collect audio chunks for advanced speaker recognition
+            if (_advancedRecognition != null && _config.SpeakerIdentification.EnableSpeakerDiarization)
+            {
+                lock (_audioChunkLock)
+                {
+                    _audioChunksForRecognition.Add(audioData);
+                    _audioChunkCounter++;
+
+                    // Keep approximately 2 seconds of audio for recognition (40 chunks at 50ms each)
+                    if (_audioChunksForRecognition.Count > 40)
+                    {
+                        _audioChunksForRecognition.RemoveAt(0);
+                    }
+                }
+            }
 
             // Check if previous streaming task completed and reset flag
             if (_streamingTask?.IsCompleted == true)
@@ -111,7 +137,8 @@ namespace TranscribeApp.Services
                 Config = config,
                 StreamingFeatures = new StreamingRecognitionFeatures
                 {
-                    InterimResults = true // Voor real-time resultaten
+                    InterimResults = true, // Voor real-time resultaten
+                    EnableVoiceActivityEvents = true // Voor snellere detectie van spraak pauzes
                 }
             };
 
@@ -215,16 +242,32 @@ namespace TranscribeApp.Services
 
                             if (result.IsFinal)
                             {
-                                // Final transcription - always process these
-                                Console.WriteLine($"✅ Final: {transcript}");
-                                FinalTranscriptionReceived?.Invoke(this, transcript);
+                                // Process speaker diarization if enabled
+                                bool hasProcessedWithDiarization = false;
+                                if (_config.SpeakerIdentification.EnableSpeakerDiarization)
+                                {
+                                    var diarizedSegments = await ParseSpeakerDiarization(result);
+                                    if (diarizedSegments.Any())
+                                    {
+                                        Console.WriteLine($"🗣️ Final with speaker diarization: {diarizedSegments.Count()} speakers");
+                                        DiarizedTranscriptionReceived?.Invoke(this,
+                                            new SpeakerDiarizedTranscriptionEventArgs(diarizedSegments, transcript, result.IsFinal));
+                                        hasProcessedWithDiarization = true;
+                                    }
+                                }
+
+                                // Only send regular final transcription if we haven't already processed with diarization
+                                if (!hasProcessedWithDiarization)
+                                {
+                                    Console.WriteLine($"✅ Final: {transcript}");
+                                    FinalTranscriptionReceived?.Invoke(this, transcript);
+                                }
 
                                 // Reset interim tracking
                                 lastInterimText = "";
                                 lastInterimTime = DateTime.MinValue;
 
                                 // Schedule stream restart after final result
-                                // Google Speech V2 typically closes the stream after final results
                                 Task.Run(async () =>
                                 {
                                     await Task.Delay(100); // Brief delay
@@ -237,29 +280,47 @@ namespace TranscribeApp.Services
                             }
                             else
                             {
-                                // Filter interim results to reduce "gitter"
-                                var now = DateTime.Now;
-
-                                // Only process interim if:
-                                // 1. It's significantly different from last interim
-                                // 2. Enough time has passed (debounce)
-                                // 3. It's substantial enough (length check)
-                                bool shouldProcess = transcript.Length > 3 && // Minimum length
-                                                   (now - lastInterimTime).TotalMilliseconds > 500 && // 500ms debounce
-                                                   !transcript.Equals(lastInterimText, StringComparison.OrdinalIgnoreCase);
-
-                                if (shouldProcess)
+                                // Handle interim results with speaker diarization if enabled
+                                bool processedWithDiarization = false;
+                                if (_config.SpeakerIdentification.EnableSpeakerDiarization)
                                 {
-                                    Console.WriteLine($"⏳ Filtered Interim: {transcript}");
-                                    TranscriptionReceived?.Invoke(this, transcript);
-
-                                    lastInterimText = transcript;
-                                    lastInterimTime = now;
+                                    var diarizedSegments = await ParseSpeakerDiarization(result);
+                                    if (diarizedSegments.Any())
+                                    {
+                                        Console.WriteLine($"🗣️ Interim with diarization: {diarizedSegments.Count()} speakers");
+                                        DiarizedTranscriptionReceived?.Invoke(this,
+                                            new SpeakerDiarizedTranscriptionEventArgs(diarizedSegments, transcript, result.IsFinal));
+                                        processedWithDiarization = true;
+                                    }
                                 }
-                                else
+
+                                // Only process regular interim if not already processed with diarization
+                                if (!processedWithDiarization)
                                 {
-                                    // Skip noisy interim result
-                                    Console.WriteLine($"🔇 Skipped noisy interim: '{transcript}'");
+                                    // Filter interim results to reduce "gitter" - optimized for faster response
+                                    var now = DateTime.Now;
+
+                                    // Only process interim if:
+                                    // 1. It's significantly different from last interim
+                                    // 2. Enough time has passed (debounce) - reduced for faster response
+                                    // 3. It's substantial enough (length check) - lowered threshold
+                                    bool shouldProcess = transcript.Length > 1 && // Lower minimum length for faster response
+                                                       (now - lastInterimTime).TotalMilliseconds > 200 && // 200ms debounce (faster)
+                                                       !transcript.Equals(lastInterimText, StringComparison.OrdinalIgnoreCase);
+
+                                    if (shouldProcess)
+                                    {
+                                        Console.WriteLine($"⏳ Filtered Interim: {transcript}");
+                                        TranscriptionReceived?.Invoke(this, transcript);
+
+                                        lastInterimText = transcript;
+                                        lastInterimTime = now;
+                                    }
+                                    else
+                                    {
+                                        // Skip noisy interim result
+                                        Console.WriteLine($"🔇 Skipped noisy interim: '{transcript}'");
+                                    }
                                 }
                             }
                         }
@@ -274,6 +335,158 @@ namespace TranscribeApp.Services
             {
                 Console.WriteLine($"❌ Fout in response stream: {ex.Message}");
             }
+        }
+
+        private async Task<IEnumerable<SpeakerSegment>> ParseSpeakerDiarization(StreamingRecognitionResult result)
+        {
+            var segments = new List<SpeakerSegment>();
+
+            try
+            {
+                if (result.Alternatives.Count == 0) return segments;
+
+                var alternative = result.Alternatives[0];
+
+                // If there are words with speaker tags, group them by speaker
+                if (alternative.Words.Count > 0)
+                {
+                    var speakerGroups = alternative.Words
+                        .Where(w => w.SpeakerLabel != null)
+                        .GroupBy(w => w.SpeakerLabel)
+                        .ToList();
+
+                    foreach (var group in speakerGroups)
+                    {
+                        var words = group.OrderBy(w => w.StartOffset?.Seconds ?? 0).ToList();
+                        if (!words.Any()) continue;
+
+                        var text = string.Join(" ", words.Select(w => w.Word)).Trim();
+                        if (string.IsNullOrEmpty(text)) continue;
+
+                        var segment = new SpeakerSegment
+                        {
+                            SpeakerId = $"speaker_{group.Key}",
+                            Text = text,
+                            StartTime = words.First().StartOffset?.ToTimeSpan() ?? TimeSpan.Zero,
+                            EndTime = words.Last().EndOffset?.ToTimeSpan() ?? TimeSpan.Zero,
+                            Confidence = words.Average(w => w.Confidence)
+                        };
+
+                        // Enhanced speaker identification with advanced recognition
+                        if (_advancedRecognition != null)
+                        {
+                            segment = await EnhanceSegmentWithAdvancedRecognition(segment);
+                        }
+
+                        segments.Add(segment);
+                    }
+                }
+                else
+                {
+                    // Fallback: create single segment if no speaker diarization data
+                    var segment = new SpeakerSegment
+                    {
+                        SpeakerId = "speaker_0",
+                        Text = alternative.Transcript.Trim(),
+                        StartTime = TimeSpan.Zero,
+                        EndTime = TimeSpan.Zero,
+                        Confidence = alternative.Confidence
+                    };
+
+                    // Enhanced speaker identification with advanced recognition
+                    if (_advancedRecognition != null)
+                    {
+                        segment = await EnhanceSegmentWithAdvancedRecognition(segment);
+                    }
+
+                    segments.Add(segment);
+                }
+
+                Console.WriteLine($"🔍 Parsed {segments.Count} speaker segments from response");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"❌ Error parsing speaker diarization: {ex.Message}");
+
+                // Fallback: create single segment
+                if (result.Alternatives.Count > 0)
+                {
+                    segments.Add(new SpeakerSegment
+                    {
+                        SpeakerId = "speaker_0",
+                        Text = result.Alternatives[0].Transcript.Trim(),
+                        StartTime = TimeSpan.Zero,
+                        EndTime = TimeSpan.Zero,
+                        Confidence = result.Alternatives[0].Confidence
+                    });
+                }
+            }
+
+            return segments;
+        }
+
+        private async Task<SpeakerSegment> EnhanceSegmentWithAdvancedRecognition(SpeakerSegment segment)
+        {
+            try
+            {
+                // Get recent audio data for advanced analysis
+                byte[] combinedAudio;
+                lock (_audioChunkLock)
+                {
+                    if (!_audioChunksForRecognition.Any())
+                    {
+                        return segment; // No audio data available
+                    }
+
+                    // Combine recent audio chunks for analysis
+                    var totalLength = _audioChunksForRecognition.Sum(chunk => chunk.Length);
+                    combinedAudio = new byte[totalLength];
+                    var offset = 0;
+
+                    foreach (var chunk in _audioChunksForRecognition)
+                    {
+                        Array.Copy(chunk, 0, combinedAudio, offset, chunk.Length);
+                        offset += chunk.Length;
+                    }
+                }
+
+                // Perform advanced speaker identification
+                var advancedMatch = await _advancedRecognition!.IdentifySpeakerAsync(combinedAudio);
+
+                if (advancedMatch.Confidence > 0.7) // High confidence threshold
+                {
+                    // Update segment with advanced recognition results
+                    segment.SpeakerId = !string.IsNullOrEmpty(advancedMatch.Name) ?
+                        advancedMatch.Name.ToLowerInvariant().Replace(" ", "_") :
+                        advancedMatch.SpeakerId;
+
+                    segment.Confidence = Math.Max(segment.Confidence, advancedMatch.Confidence);
+
+                    Console.WriteLine($"🎯 Advanced recognition enhanced segment: {segment.SpeakerId} (confidence: {advancedMatch.Confidence:F3})");
+                    Console.WriteLine($"   - F0: {advancedMatch.VoiceProfile.FundamentalFrequency:F1} Hz");
+                    Console.WriteLine($"   - Speaking Rate: {advancedMatch.VoiceProfile.SpeakingRate:F1} wpm");
+
+                    // Store voice characteristics in segment for later use
+                    segment.VoiceCharacteristics = new Dictionary<string, object>
+                    {
+                        ["FundamentalFrequency"] = advancedMatch.VoiceProfile.FundamentalFrequency,
+                        ["SpeakingRate"] = advancedMatch.VoiceProfile.SpeakingRate,
+                        ["SpectralCentroid"] = advancedMatch.VoiceProfile.SpectralCentroid,
+                        ["VoiceFingerprint"] = advancedMatch.VoiceProfile.VoiceFingerprint,
+                        ["AdvancedConfidence"] = advancedMatch.Confidence
+                    };
+                }
+                else
+                {
+                    Console.WriteLine($"🔍 Advanced recognition: Low confidence match ({advancedMatch.Confidence:F3}) - using Google diarization only");
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"❌ Advanced recognition enhancement failed: {ex.Message}");
+            }
+
+            return segment;
         }
 
         private async Task SendAudioDataAsync(SpeechClient.StreamingRecognizeStream stream, CancellationToken cancellationToken)

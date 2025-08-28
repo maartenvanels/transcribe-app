@@ -25,6 +25,7 @@ public class AppConfig
     public HotkeysConfig Hotkeys { get; set; } = new();
     public MicrophoneConfig Microphone { get; set; } = new();
     public PerformanceConfig Performance { get; set; } = new();
+    public SpeakerIdentificationConfig SpeakerIdentification { get; set; } = new();
 
     public static AppConfig Load()
     {
@@ -76,4 +77,25 @@ public class PerformanceConfig
 {
     public int MaxLatencyMs { get; set; } = 300;
     public int MaxMemoryMB { get; set; } = 20;
+}
+
+public enum SpeakerLabelFormat
+{
+    NameOnly,           // "Maarten"
+    NameWithColon,      // "Maarten:"
+    RoleWhenUnknown,    // "Programmeur:" or "Person 1:"
+    Generic             // "Speaker 1:", "Speaker 2:"
+}
+
+public class SpeakerIdentificationConfig
+{
+    public bool EnableSpeakerDiarization { get; set; } = true;
+    public bool EnableContextualAnalysis { get; set; } = true;
+    public int MinSpeakerConfidence { get; set; } = 70;
+    public int MaxSpeakersInSession { get; set; } = 10;
+    public SpeakerLabelFormat LabelFormat { get; set; } = SpeakerLabelFormat.NameWithColon;
+    public bool LearnNamesAutomatically { get; set; } = true;
+    public bool UseGenericLabelsForUnknown { get; set; } = true;
+    public string UserName { get; set; } = string.Empty;
+    public string UserRole { get; set; } = string.Empty;
 }

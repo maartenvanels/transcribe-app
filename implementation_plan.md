@@ -1,127 +1,246 @@
 # Implementation Plan
 
-[Overview]
-Add runtime microphone switching functionality via hotkey (F10) to allow users to cycle through available audio input devices during transcription sessions.
+## [Overview]
 
-The current application uses NAudio's WaveInEvent with the system's default microphone. This implementation will extend the audio capture system to enumerate available microphones, track the currently selected device, and provide seamless switching during runtime without interrupting the transcription workflow. Users will be able to press F10 to cycle through available microphones, with visual feedback showing the current device name.
+Implement intelligent speaker identification and diarization to automatically identify and label speakers in transcriptions using machine learning and contextual analysis.
 
-[Types]
-Add new types for microphone device management and selection.
+This feature will add speaker identification capabilities to the existing transcription app, allowing it to automatically detect when different people are speaking and label them based on context clues from the conversation. The system will learn speaker names during conversations (e.g., when someone says "Hi Maarten, I agree with that") and apply consistent labeling throughout the session. When speakers cannot be identified by name, they will be labeled with generic identifiers like "Person 1", "Person 2", or contextual roles like "Notulist" or "Programmeur" when mentioned.
+
+The implementation leverages Google Cloud Speech-to-Text's speaker diarization capabilities combined with custom AI-powered contextual analysis using the existing Gemini integration. It maintains the current dual-mode transcription system while adding intelligent speaker labeling to both live typing and session file outputs.
+
+## [Types]
+
+Define new data structures and enums for speaker identification and management.
 
 ```csharp
-public class MicrophoneInfo
+// Speaker identification and management types
+public class Speaker
 {
-    public int DeviceNumber { get; set; }
-    public string DeviceName { get; set; }
-    public string Manufacturer { get; set; }
-    public int Channels { get; set; }
-    public override string ToString() => $"{DeviceNumber}: {DeviceName}";
+    public string Id { get; set; } = string.Empty;
+    public string? Name { get; set; }
+    public string? Role { get; set; }
+    public List<string> ContextClues { get; set; } = new();
+    public DateTime FirstDetected { get; set; }
+    public DateTime LastActive { get; set; }
+    public double ConfidenceScore { get; set; }
 }
 
-public class MicrophoneChangedEventArgs : EventArgs
+public class SpeakerSegment
 {
-    public MicrophoneInfo PreviousDevice { get; set; }
-    public MicrophoneInfo CurrentDevice { get; set; }
+    public string SpeakerId { get; set; } = string.Empty;
+    public string Text { get; set; } = string.Empty;
+    public TimeSpan StartTime { get; set; }
+    public TimeSpan EndTime { get; set; }
+    public double Confidence { get; set; }
+}
+
+public class NameExtractionResult
+{
+    public List<string> Names { get; set; } = new();
+    public List<string> Roles { get; set; } = new();
+    public string? ReferencedSpeaker { get; set; }
+    public double Confidence { get; set; }
+}
+
+public enum SpeakerLabelFormat
+{
+    NameOnly,           // "Maarten"
+    NameWithColon,      // "Maarten:"
+    RoleWhenUnknown,    // "Programmeur:" or "Person 1:"
+    Generic             // "Speaker 1:", "Speaker 2:"
+}
+
+// Configuration types
+public class SpeakerIdentificationConfig
+{
+    public bool EnableSpeakerDiarization { get; set; } = true;
+    public bool EnableContextualAnalysis { get; set; } = true;
+    public int MinSpeakerConfidence { get; set; } = 70;
+    public int MaxSpeakersInSession { get; set; } = 10;
+    public SpeakerLabelFormat LabelFormat { get; set; } = SpeakerLabelFormat.NameWithColon;
+    public bool LearnNamesAutomatically { get; set; } = true;
+    public bool UseGenericLabelsForUnknown { get; set; } = true;
 }
 ```
 
-[Files]
-Modify existing files and add new configuration for microphone management.
+## [Files]
 
-- **Modify Configuration.cs**: Add MicrophoneConfig class and integrate into AppConfig
-- **Modify Interfaces/IAudioCapture.cs**: Add microphone enumeration and selection methods
-- **Modify AudioCapture.cs**: Implement device enumeration, selection, and hot-swapping
-- **Modify Services/HotkeyService.cs**: Add F10 hotkey registration for microphone switching
-- **Modify Services/TranscriptionOrchestrator.cs**: Handle microphone switching events and coordination
-- **Modify appsettings.json**: Add microphone configuration section
-- **No new files required**: All functionality will be integrated into existing structure
+Create new services and interfaces while modifying existing components for speaker identification integration.
 
-[Functions]
-Add and modify functions for microphone management and device switching.
+**New Files:**
 
-**New functions in AudioCapture.cs:**
+- `Interfaces/ISpeakerIdentificationService.cs` - Core speaker identification interface
+- `Interfaces/IContextAnalysisService.cs` - AI-powered context analysis interface
+- `Services/SpeakerIdentificationService.cs` - Main speaker identification logic
+- `Services/ContextAnalysisService.cs` - Gemini-based context analysis for name extraction
+- `Services/SpeakerSessionManager.cs` - Manages speakers within transcription sessions
+- `Models/SpeakerModels.cs` - Speaker-related data models
+- `Utils/SpeakerLabelFormatter.cs` - Text formatting utilities for speaker labels
 
-- `GetAvailableMicrophones() : List<MicrophoneInfo>` - Enumerate all available audio input devices using NAudio.Wave.WaveIn.DeviceCount
-- `SetMicrophone(int deviceNumber) : void` - Switch to specified microphone device
-- `GetCurrentMicrophone() : MicrophoneInfo` - Get currently selected microphone info
-- `CycleToNextMicrophone() : MicrophoneInfo` - Switch to next available microphone in list
+**Modified Files:**
 
-**New functions in HotkeyService.cs:**
+- `Configuration.cs` - Add SpeakerIdentificationConfig section
+- `Services/GoogleSpeechService.cs` - Enable speaker diarization features
+- `Services/LiveTranscriptionManager.cs` - Add speaker labeling to transcribed text
+- `Services/SessionManager.cs` - Include speaker information in session files
+- `Program.cs` - Register new speaker identification services
+- `appsettings.template.json` - Add speaker identification configuration
+- `TranscribeApp.csproj` - Add any required ML.NET or additional AI packages
 
-- `RegisterMicrophoneSwitchHotkey(string hotkey)` - Register F10 hotkey for microphone switching
-- Event: `MicrophoneSwitchRequested` - Triggered when F10 is pressed
+**Configuration Updates:**
 
-**Modified functions in AudioCapture.cs:**
+- Add speaker identification settings to appsettings.json
+- Configure Google Cloud Speech diarization parameters
+- Set up Gemini AI model settings for context analysis
 
-- `StartRecordingAsync()` - Use selected device number when creating WaveInEvent
-- Constructor - Initialize with device enumeration and default selection
+## [Functions]
 
-**New functions in TranscriptionOrchestrator.cs:**
+Define core functions for speaker identification, context analysis, and session management.
 
-- `OnMicrophoneSwitchRequested(object sender, EventArgs e)` - Handle F10 hotkey press
-- `SwitchToNextMicrophone() : void` - Coordinate microphone switching process
+**New Functions:**
 
-[Classes]
-Modify existing classes to support microphone management functionality.
+- `SpeakerIdentificationService.ProcessDiarizedTranscription(diarizedSegments, rawText)` - Main processing pipeline
+- `SpeakerIdentificationService.IdentifySpeaker(speakerTag, text, sessionContext)` - Identify individual speakers
+- `ContextAnalysisService.ExtractNamesAndRoles(text, existingSpeakers)` - AI-powered name/role extraction
+- `ContextAnalysisService.AnalyzeReference(text, speakers)` - Determine which speaker is being referenced
+- `SpeakerSessionManager.GetOrCreateSpeaker(speakerTag)` - Speaker session management
+- `SpeakerSessionManager.UpdateSpeakerWithContext(speakerId, contextClues)` - Update speaker information
+- `SpeakerLabelFormatter.FormatSpeakerText(speaker, text, format)` - Format output text with speaker labels
 
-**Modified AudioCapture class:**
+**Modified Functions:**
 
-- Add fields: `List<MicrophoneInfo> _availableMicrophones`, `int _currentDeviceIndex`, `MicrophoneInfo _currentMicrophone`
-- Add event: `MicrophoneChanged` for notifying when device switches
-- Implement device enumeration in constructor
-- Modify WaveInEvent initialization to use specific device number
+- `GoogleSpeechService.ProcessStreamingRecognitionAsync()` - Enable speaker diarization in recognition config
+- `LiveTranscriptionManager.ProcessFinalTranscription()` - Add speaker identification pipeline
+- `SessionManager.AppendToSession()` - Include speaker labels in session content
+- `TranscriptionOrchestrator.OnFinalTranscription()` - Route through speaker identification
 
-**Modified HotkeyService class:**
+**Integration Functions:**
 
-- Add event: `MicrophoneSwitchRequested`
-- Add method to register F10 hotkey alongside existing F9 hotkey
-- Extend hotkey handling to support multiple hotkeys
+- `SpeakerIdentificationService.StartSession()` - Initialize speaker tracking for new session
+- `SpeakerIdentificationService.EndSession()` - Finalize speaker information and generate summary
+- Event handlers for speaker identification events and updates
 
-**Modified TranscriptionOrchestrator class:**
+## [Classes]
 
-- Add microphone switching coordination logic
-- Wire up microphone switch events
-- Handle smooth transitions during recording (stop->switch->start)
+Create speaker identification service classes and extend existing classes with speaker capabilities.
 
-**New MicrophoneConfig class in Configuration.cs:**
+**New Classes:**
 
-- Properties: `string SwitchHotkey` (default: "F10"), `int PreferredDevice` (default: -1 for system default)
+- `SpeakerIdentificationService : ISpeakerIdentificationService` - Main service class in Services/
+- `ContextAnalysisService : IContextAnalysisService` - AI context analysis in Services/
+- `SpeakerSessionManager` - Session-scoped speaker management in Services/
+- `SpeakerLabelFormatter` - Text formatting utilities in Utils/
 
-[Dependencies]
-No new external dependencies required.
+**Modified Classes:**
 
-All functionality will use existing NAudio.Wave library capabilities:
+- `GoogleSpeechService` - Add diarization configuration properties and event handling
+- `LiveTranscriptionManager` - Integrate speaker identification in transcription pipeline
+- `SessionManager` - Add speaker tracking and formatted output generation
+- `AppConfig` - Add SpeakerIdentificationConfig property
+- `TranscriptionOrchestrator` - Wire up speaker identification service events
 
-- `WaveIn.DeviceCount` - Get number of available devices
-- `WaveInCapabilities.GetCapabilities(int deviceNumber)` - Get device information
-- `WaveInEvent.DeviceNumber` property - Set specific input device
+**Event Integration:**
 
-[Testing]
-Test microphone switching functionality and device enumeration.
+- Add speaker identification events to existing event pipeline
+- Create event args classes for speaker detection and updates
+- Integrate with existing transcription workflow events
 
-**Manual testing scenarios:**
+## [Dependencies]
 
-- Test device enumeration on startup with multiple microphones connected
-- Test F10 hotkey switching between devices during idle state
-- Test F10 hotkey switching during active recording (should restart seamlessly)
-- Test behavior when no additional microphones are available
-- Test device name display and selection feedback
+Add AI and machine learning packages for speaker identification capabilities.
 
-**Integration testing:**
+**New Package Dependencies:**
 
-- Verify existing F9 functionality remains unaffected
-- Test configuration loading and hotkey registration
-- Verify transcription continues smoothly after device switches
+```xml
+<PackageReference Include="Microsoft.ML" Version="3.0.1" />
+<PackageReference Include="Microsoft.ML.AudioAnalytics" Version="3.0.1" />
+```
 
-[Implementation Order]
-Implement changes in logical dependency order to maintain working application.
+**Configuration Dependencies:**
 
-1. **Add MicrophoneInfo and MicrophoneConfig types** - Create the data structures needed for device management
-2. **Extend IAudioCapture interface** - Add microphone selection methods to interface
-3. **Implement device enumeration in AudioCapture** - Add GetAvailableMicrophones() and device tracking
-4. **Add device selection to AudioCapture** - Implement SetMicrophone() and modify StartRecording to use selected device
-5. **Extend HotkeyService for F10** - Add microphone switch hotkey registration and event
-6. **Update TranscriptionOrchestrator** - Wire up microphone switching coordination and event handling
-7. **Update configuration files** - Add MicrophoneConfig to appsettings.json and Configuration.cs
-8. **Add console feedback** - Display current microphone on startup and when switching
-9. **Test integration** - Verify all functionality works together and existing features remain intact
+- Google Cloud Speech V2 speaker diarization features (already available)
+- Google Cloud AI Platform / Gemini API integration (already configured)
+- Update existing Google.Cloud.Speech.V2 package usage for diarization features
+
+**Integration Requirements:**
+
+- Ensure Gemini API key has sufficient quota for context analysis requests
+- Verify Google Cloud Speech API permissions include speaker diarization
+- Test ML.NET compatibility with existing .NET 8.0 Windows framework
+
+## [Testing]
+
+Comprehensive testing strategy for speaker identification accuracy and integration.
+
+**Unit Tests:**
+
+- `SpeakerIdentificationServiceTests.cs` - Core identification logic
+- `ContextAnalysisServiceTests.cs` - AI name extraction functionality
+- `SpeakerSessionManagerTests.cs` - Session management and speaker tracking
+- `SpeakerLabelFormatterTests.cs` - Text formatting utilities
+
+**Integration Tests:**
+
+- Speaker identification with Google Speech API diarization
+- Gemini API integration for contextual analysis
+- End-to-end transcription pipeline with speaker labels
+- Session file generation with speaker information
+
+**Test Scenarios:**
+
+- Multi-speaker conversations with name introductions
+- Role-based identification (notulist, programmeur, etc.)
+- Generic labeling when speakers cannot be identified
+- Speaker switching detection and labeling consistency
+- Context learning accuracy with various speech patterns
+
+## [Implementation Order]
+
+Sequential implementation steps to minimize conflicts and ensure proper integration.
+
+1. **Core Infrastructure Setup**
+
+   - Add speaker identification configuration to AppConfig and appsettings
+   - Create speaker data models and interfaces
+   - Set up dependency injection for new services
+
+2. **Google Speech Diarization Integration**
+
+   - Modify GoogleSpeechService to enable speaker diarization
+   - Update recognition configuration for speaker separation
+   - Test diarization output parsing and speaker tag extraction
+
+3. **Context Analysis Service**
+
+   - Implement ContextAnalysisService with Gemini AI integration
+   - Create name and role extraction logic
+   - Test context analysis accuracy with sample conversations
+
+4. **Speaker Session Management**
+
+   - Implement SpeakerSessionManager for tracking speakers within sessions
+   - Create speaker identification and learning logic
+   - Test speaker consistency and context learning
+
+5. **Core Speaker Identification Service**
+
+   - Implement SpeakerIdentificationService integration layer
+   - Connect diarization output with context analysis
+   - Create speaker labeling and management pipeline
+
+6. **Text Formatting and Output**
+
+   - Implement SpeakerLabelFormatter for consistent text formatting
+   - Update LiveTranscriptionManager with speaker labels
+   - Modify SessionManager to include speaker information
+
+7. **Integration and Testing**
+
+   - Wire up all services in TranscriptionOrchestrator
+   - Update Program.cs with new service registrations
+   - Comprehensive testing with real conversation scenarios
+
+8. **Configuration and Documentation**
+   - Update configuration templates and documentation
+   - Add user configuration options for speaker identification
+   - Test different configuration scenarios and edge cases

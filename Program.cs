@@ -135,7 +135,11 @@ namespace TranscribeApp
 
             // Register services with their interfaces (SOLID: Dependency Inversion)
             services.AddSingleton<IAudioCapture, AudioCapture>();
-            services.AddSingleton<ISpeechService, GoogleSpeechService>();
+            services.AddSingleton<ISpeechService>(provider =>
+                new GoogleSpeechService(
+                    provider.GetRequiredService<AppConfig>(),
+                    provider.GetRequiredService<IAdvancedSpeakerRecognitionService>()
+                ));
             services.AddSingleton<IKeyboardSimulator, WindowsKeyboardSimulator>();
             services.AddSingleton<HotkeyService>();
 
@@ -145,13 +149,20 @@ namespace TranscribeApp
             services.AddSingleton<ISessionManager, SessionManager>();
             services.AddSingleton<ILiveTranscriptionManager, LiveTranscriptionManager>();
 
+            // Register speaker identification services
+            services.AddSingleton<ISpeakerProfileService, SpeakerProfileService>();
+            services.AddSingleton<IAdvancedSpeakerRecognitionService, AdvancedSpeakerRecognitionService>();
+            services.AddSingleton<SpeakerSessionManager>();
+            services.AddSingleton<IContextAnalysisService, ContextAnalysisService>();
+            services.AddSingleton<ISpeakerIdentificationService, SpeakerIdentificationService>();
+
             // Register system tray service
             services.AddSingleton<SystemTrayService>();
 
             // Register orchestrator
             services.AddSingleton<TranscriptionOrchestrator>();
 
-            Console.WriteLine("✅ Dependency Injection geconfigureerd (Speech-to-Text + System Tray + Hotkeys + Dual Modes)");
+            Console.WriteLine("✅ Dependency Injection geconfigureerd (Speech-to-Text + System Tray + Hotkeys + Dual Modes + Speaker ID)");
         }
     }
 }

@@ -12,6 +12,8 @@ namespace TranscribeApp.Services
         private readonly TranscriptionModeManager _modeManager;
         private readonly ISessionManager _sessionManager;
         private readonly ILiveTranscriptionManager _liveTranscriptionManager;
+        private readonly ISpeakerIdentificationService _speakerIdentificationService;
+        private readonly ISpeakerProfileService _speakerProfileService;
         private SystemTrayService? _systemTrayService;
         private bool _disposed;
         private bool _isRecording;
@@ -25,7 +27,9 @@ namespace TranscribeApp.Services
             AppConfig config,
             TranscriptionModeManager modeManager,
             ISessionManager sessionManager,
-            ILiveTranscriptionManager liveTranscriptionManager)
+            ILiveTranscriptionManager liveTranscriptionManager,
+            ISpeakerIdentificationService speakerIdentificationService,
+            ISpeakerProfileService speakerProfileService)
         {
             _audioCapture = audioCapture;
             _speechService = speechService;
@@ -35,6 +39,8 @@ namespace TranscribeApp.Services
             _modeManager = modeManager;
             _sessionManager = sessionManager;
             _liveTranscriptionManager = liveTranscriptionManager;
+            _speakerIdentificationService = speakerIdentificationService;
+            _speakerProfileService = speakerProfileService;
 
             WireUpEvents();
         }
@@ -47,6 +53,13 @@ namespace TranscribeApp.Services
             // Speech -> LiveTranscriptionManager pipeline for fast typing
             _speechService.TranscriptionReceived += OnInterimTranscription; // Interim results for fast typing
             _speechService.FinalTranscriptionReceived += OnFinalTranscription; // Final results for corrections
+
+            // Speaker diarization pipeline
+            _speechService.DiarizedTranscriptionReceived += OnDiarizedTranscription;
+
+            // Speaker identification events
+            _speakerIdentificationService.SpeakerDetected += OnSpeakerDetected;
+            _speakerIdentificationService.SpeakerUpdated += OnSpeakerUpdated;
 
             // Hotkey -> Toggle recording
             _hotkeyService.ToggleRequested += OnToggleRecording;
@@ -74,6 +87,9 @@ namespace TranscribeApp.Services
             Console.WriteLine("🚀 Transcriptie orchestrator gestart");
             Console.WriteLine("✅ Klaar voor gebruik - druk F9 om opname te starten/stoppen");
             Console.WriteLine("✅ Druk F10 om tussen microfoons te wisselen");
+
+            // Initialize speaker profiles
+            await InitializeSpeakerProfilesAsync();
 
             // Initialize system tray with current status
             UpdateSystemTrayStatus();
@@ -197,6 +213,13 @@ namespace TranscribeApp.Services
             Console.WriteLine("🎙️ Opname gestart - spreek nu...");
             Console.WriteLine($"📝 Huidige modus: {_modeManager.GetModeDisplayName()} - {_modeManager.GetModeDescription()}");
 
+            // Start speaker identification session
+            if (_config.SpeakerIdentification.EnableSpeakerDiarization)
+            {
+                _speakerIdentificationService.StartSession();
+                Console.WriteLine("🗣️ Speaker identificatie sessie gestart");
+            }
+
             // Start session if current mode saves to file
             if (_modeManager.ShouldSaveToFile())
             {
@@ -230,6 +253,13 @@ namespace TranscribeApp.Services
 
             // Then stop speech service
             _speechService.StopStreaming();
+
+            // End speaker identification session
+            if (_config.SpeakerIdentification.EnableSpeakerDiarization)
+            {
+                _speakerIdentificationService.EndSession();
+                Console.WriteLine("🗣️ Speaker identificatie sessie beëindigd");
+            }
 
             // End session if one is active
             if (_sessionManager.IsSessionActive)
@@ -267,6 +297,83 @@ namespace TranscribeApp.Services
 
             // Use LiveTranscriptionManager for final corrections and session saving
             _liveTranscriptionManager.ProcessFinalTranscription(transcript);
+        }
+
+        private async void OnDiarizedTranscription(object? sender, SpeakerDiarizedTranscriptionEventArgs e)
+        {
+            try
+            {
+                if (!_config.SpeakerIdentification.EnableSpeakerDiarization || !e.DiarizedSegments.Any())
+                {
+                    return;
+                }
+
+                Console.WriteLine($"🗣️ Processing diarized transcription with {e.DiarizedSegments.Count()} segments");
+
+                // Process the diarized transcription through speaker identification
+                var formattedTranscript = await _speakerIdentificationService.ProcessDiarizedTranscriptionAsync(e.DiarizedSegments, e.RawText);
+
+                if (!string.IsNullOrWhiteSpace(formattedTranscript))
+                {
+                    if (e.IsFinal)
+                    {
+                        // Process as final transcription with speaker labels
+                        Console.WriteLine($"✅ Final with speakers: {formattedTranscript}");
+                        _liveTranscriptionManager.ProcessFinalTranscription(formattedTranscript);
+                    }
+                    else
+                    {
+                        // Process as interim transcription with speaker labels
+                        Console.WriteLine($"⏳ Interim with speakers: {formattedTranscript}");
+                        _liveTranscriptionManager.ProcessInterimTranscription(formattedTranscript);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"❌ Error processing diarized transcription: {ex.Message}");
+                // Fallback: process raw text without speaker labels
+                if (e.IsFinal)
+                {
+                    _liveTranscriptionManager.ProcessFinalTranscription(e.RawText);
+                }
+                else
+                {
+                    _liveTranscriptionManager.ProcessInterimTranscription(e.RawText);
+                }
+            }
+        }
+
+        private void OnSpeakerDetected(object? sender, SpeakerDetectedEventArgs e)
+        {
+            try
+            {
+                var displayName = !string.IsNullOrEmpty(e.Speaker.Name) ? e.Speaker.Name :
+                                 !string.IsNullOrEmpty(e.Speaker.Role) ? e.Speaker.Role :
+                                 $"Person {SpeakerLabelFormatter.ExtractSpeakerNumber(e.Speaker.Id)}";
+
+                Console.WriteLine($"👤 Speaker detected: {displayName} said \"{e.Text.Substring(0, Math.Min(50, e.Text.Length))}...\"");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"❌ Error handling speaker detected event: {ex.Message}");
+            }
+        }
+
+        private void OnSpeakerUpdated(object? sender, SpeakerUpdatedEventArgs e)
+        {
+            try
+            {
+                var displayName = !string.IsNullOrEmpty(e.Speaker.Name) ? e.Speaker.Name :
+                                 !string.IsNullOrEmpty(e.Speaker.Role) ? e.Speaker.Role :
+                                 $"Person {SpeakerLabelFormatter.ExtractSpeakerNumber(e.Speaker.Id)}";
+
+                Console.WriteLine($"🔄 Speaker updated: {displayName} - {e.UpdateReason}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"❌ Error handling speaker updated event: {ex.Message}");
+            }
         }
 
         private async void OnMicrophoneSwitchRequested(object? sender, EventArgs e)
@@ -368,6 +475,34 @@ namespace TranscribeApp.Services
                 // End current session
                 Task.Run(async () => await _sessionManager.EndSessionAsync());
                 Console.WriteLine("📁 Sessie beëindigd");
+            }
+        }
+
+        private async Task InitializeSpeakerProfilesAsync()
+        {
+            try
+            {
+                // Laad bestaande profiles
+                await _speakerProfileService.LoadProfilesAsync();
+
+                // Initialiseer gebruikersprofiel als geconfigureerd
+                if (!string.IsNullOrEmpty(_config.SpeakerIdentification.UserName))
+                {
+                    _speakerProfileService.SetUserProfile(
+                        _config.SpeakerIdentification.UserName,
+                        _config.SpeakerIdentification.UserRole);
+
+                    // Sla het profiel direct op
+                    await _speakerProfileService.SaveProfilesAsync();
+
+                    Console.WriteLine($"👤 Gebruikersprofiel geïnitialiseerd: {_config.SpeakerIdentification.UserName}" +
+                        (!string.IsNullOrEmpty(_config.SpeakerIdentification.UserRole) ?
+                         $" ({_config.SpeakerIdentification.UserRole})" : ""));
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"❌ Fout bij initialiseren speaker profiles: {ex.Message}");
             }
         }
 
