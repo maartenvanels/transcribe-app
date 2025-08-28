@@ -96,9 +96,10 @@ namespace TranscribeApp.Services
                 }
             };
 
+            SpeechClient.StreamingRecognizeStream? stream = null;
             try
             {
-                using var stream = _client.StreamingRecognize();
+                stream = _client.StreamingRecognize();
 
                 // Send initial config
                 await stream.WriteAsync(new StreamingRecognizeRequest
@@ -107,17 +108,50 @@ namespace TranscribeApp.Services
                     StreamingConfig = streamingConfig
                 });
 
+                // Use a separate cancellation token to control audio sending
+                using var audioSendingCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
                 // Start listening for responses and sending audio concurrently
                 var responseTask = ProcessResponseStreamAsync(stream, cancellationToken);
-                var audioTask = SendAudioDataAsync(stream, cancellationToken);
+                var audioTask = SendAudioDataAsync(stream, audioSendingCts.Token);
 
-                // Wait for either task to complete or cancellation
-                await Task.WhenAny(responseTask, audioTask);
+                // Wait for cancellation or response task completion
+                var completedTask = await Task.WhenAny(responseTask, audioTask, Task.Delay(Timeout.Infinite, cancellationToken));
+
+                // Stop audio sending first
+                audioSendingCts.Cancel();
+
+                // Wait a bit for audio task to finish cleanly
+                try
+                {
+                    await audioTask.WaitAsync(TimeSpan.FromMilliseconds(500));
+                }
+                catch
+                {
+                    // Audio task cleanup timeout - continue
+                }
 
                 // Complete the stream if not already cancelled
                 if (!cancellationToken.IsCancellationRequested)
                 {
-                    await stream.WriteCompleteAsync();
+                    try
+                    {
+                        await stream.WriteCompleteAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"⚠️ Fout bij afsluiten stream (verwacht): {ex.Message}");
+                    }
+                }
+
+                // Wait for response task to complete
+                try
+                {
+                    await responseTask.WaitAsync(TimeSpan.FromMilliseconds(1000));
+                }
+                catch
+                {
+                    // Response task cleanup timeout - continue
                 }
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
@@ -127,6 +161,17 @@ namespace TranscribeApp.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"❌ Fout in streaming recognition: {ex.Message}");
+            }
+            finally
+            {
+                try
+                {
+                    stream?.Dispose();
+                }
+                catch
+                {
+                    // Ignore disposal errors
+                }
             }
         }
 
@@ -209,15 +254,24 @@ namespace TranscribeApp.Services
                 {
                     if (_audioBuffer.TryDequeue(out var audioData))
                     {
-                        await stream.WriteAsync(new StreamingRecognizeRequest
+                        try
                         {
-                            Audio = ByteString.CopyFrom(audioData)
-                        });
+                            await stream.WriteAsync(new StreamingRecognizeRequest
+                            {
+                                Audio = ByteString.CopyFrom(audioData)
+                            });
 
-                        audioChunkCount++;
-                        if (audioChunkCount % 100 == 0) // Log every 5 seconds
+                            audioChunkCount++;
+                            if (audioChunkCount % 100 == 0) // Log every 5 seconds
+                            {
+                                Console.WriteLine($"📡 Audio chunks verstuurd: {audioChunkCount} ({audioData.Length} bytes)");
+                            }
+                        }
+                        catch (InvalidOperationException ex) when (ex.Message.Contains("WriteCompleteAsync"))
                         {
-                            Console.WriteLine($"📡 Audio chunks verstuurd: {audioChunkCount} ({audioData.Length} bytes)");
+                            // Stream is already completed - stop sending
+                            Console.WriteLine("🛑 Audio stream reeds afgesloten - stoppen met verzenden");
+                            break;
                         }
                     }
                     else
@@ -228,7 +282,7 @@ namespace TranscribeApp.Services
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
-                // Expected when stopping
+                Console.WriteLine("🛑 Audio verzending gestopt (verwacht)");
             }
             catch (Exception ex)
             {
