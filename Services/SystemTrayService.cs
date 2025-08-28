@@ -69,7 +69,7 @@ namespace TranscribeApp.Services
             _contextMenu.Items.Add(headerItem);
             _contextMenu.Items.Add(new ToolStripSeparator());
 
-            // Recording controls
+            // Recording controls - ONLY these work properly
             var startRecordingItem = new ToolStripMenuItem("▶️ Start Recording", null, OnStartRecording)
             {
                 ShortcutKeyDisplayString = "F9"
@@ -84,41 +84,10 @@ namespace TranscribeApp.Services
             _contextMenu.Items.Add(stopRecordingItem);
             _contextMenu.Items.Add(new ToolStripSeparator());
 
-            // Microphone selection submenu
-            var microphoneMenu = new ToolStripMenuItem("🎤 Select Microphone");
-            _contextMenu.Items.Add(microphoneMenu);
-
-            // Transcription mode submenu
-            var modeMenu = new ToolStripMenuItem("📝 Transcription Mode");
-            var backgroundModeItem = new ToolStripMenuItem("● Background Only", null, OnToggleTranscriptionMode)
-            {
-                ShortcutKeyDisplayString = "F11",
-                Checked = true
-            };
-            var liveTypingModeItem = new ToolStripMenuItem("○ Live Typing + Background", null, OnToggleTranscriptionMode)
-            {
-                ShortcutKeyDisplayString = "F11",
-                Checked = false
-            };
-
-            modeMenu.DropDownItems.Add(backgroundModeItem);
-            modeMenu.DropDownItems.Add(liveTypingModeItem);
-            _contextMenu.Items.Add(modeMenu);
-            _contextMenu.Items.Add(new ToolStripSeparator());
-
-            // File management
-            var outputFolderItem = new ToolStripMenuItem("📁 Set Output Folder...", null, OnSetOutputFolder);
-            var recentSessionsMenu = new ToolStripMenuItem("📄 Open Recent Sessions");
-            _contextMenu.Items.Add(outputFolderItem);
-            _contextMenu.Items.Add(recentSessionsMenu);
-            _contextMenu.Items.Add(new ToolStripSeparator());
-
-            // Settings and exit
-            var settingsItem = new ToolStripMenuItem("⚙️ Settings...", null, OnSettings);
+            // About and exit only
             var aboutItem = new ToolStripMenuItem("❓ About", null, OnAbout);
             var exitItem = new ToolStripMenuItem("❌ Exit", null, OnExit);
 
-            _contextMenu.Items.Add(settingsItem);
             _contextMenu.Items.Add(aboutItem);
             _contextMenu.Items.Add(new ToolStripSeparator());
             _contextMenu.Items.Add(exitItem);
@@ -221,53 +190,12 @@ namespace TranscribeApp.Services
         {
             if (_contextMenu == null) return;
 
-            // Update recording buttons visibility
+            // Update recording buttons visibility - ONLY these work
             var startItem = _contextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(i => i.Text.Contains("Start Recording"));
             var stopItem = _contextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(i => i.Text.Contains("Stop Recording"));
 
             if (startItem != null) startItem.Visible = !_isRecording;
             if (stopItem != null) stopItem.Visible = _isRecording;
-
-            // Update mode menu to show current mode
-            var modeMenu = _contextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(i => i.Text.Contains("Transcription Mode"));
-            if (modeMenu != null)
-            {
-                // Clear existing items and rebuild with all three modes
-                modeMenu.DropDownItems.Clear();
-
-                // Add all three mode options
-                var backgroundOnlyItem = new ToolStripMenuItem(
-                    _currentMode == TranscriptionMode.BackgroundOnly ? "● Background Only" : "○ Background Only",
-                    null, OnToggleTranscriptionMode)
-                {
-                    Checked = _currentMode == TranscriptionMode.BackgroundOnly,
-                    Tag = TranscriptionMode.BackgroundOnly
-                };
-
-                var liveTypingOnlyItem = new ToolStripMenuItem(
-                    _currentMode == TranscriptionMode.LiveTypingOnly ? "● Live Typing Only" : "○ Live Typing Only",
-                    null, OnToggleTranscriptionMode)
-                {
-                    Checked = _currentMode == TranscriptionMode.LiveTypingOnly,
-                    Tag = TranscriptionMode.LiveTypingOnly
-                };
-
-                var bothItem = new ToolStripMenuItem(
-                    _currentMode == TranscriptionMode.Both ? "● Live Typing + Background" : "○ Live Typing + Background",
-                    null, OnToggleTranscriptionMode)
-                {
-                    Checked = _currentMode == TranscriptionMode.Both,
-                    Tag = TranscriptionMode.Both
-                };
-
-                modeMenu.DropDownItems.Add(backgroundOnlyItem);
-                modeMenu.DropDownItems.Add(liveTypingOnlyItem);
-                modeMenu.DropDownItems.Add(bothItem);
-
-                // Update main menu text to show current mode
-                modeMenu.Text = $"📝 {GetModeDisplayName(_currentMode)}";
-                modeMenu.ShortcutKeyDisplayString = "F11";
-            }
         }
 
         private Icon CreateStatusIcon(TrayIconStatus status)
@@ -362,15 +290,16 @@ namespace TranscribeApp.Services
         {
             MessageBox.Show(
                 "TranscribeApp v2.0\n\n" +
-                "Enhanced transcription with:\n" +
-                "• System tray integration\n" +
-                "• Dual transcription modes\n" +
+                "AI-powered speech transcription:\n" +
+                "• Real-time speech-to-text\n" +
                 "• AI-generated filenames\n" +
-                "• Multiple microphone support\n\n" +
+                "• Session-based recording\n\n" +
                 "Hotkeys:\n" +
                 "• F9: Toggle Recording\n" +
                 "• F10: Switch Microphone\n" +
-                "• F11: Switch Mode",
+                "• F11: Switch Mode\n\n" +
+                "Transcripties worden opgeslagen in:\n" +
+                "%USERPROFILE%\\Documents\\TranscribeApp_Sessions\\",
                 "About TranscribeApp",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
