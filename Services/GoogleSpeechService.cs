@@ -50,11 +50,30 @@ namespace TranscribeApp.Services
 
             _audioBuffer.Enqueue(audioData);
 
-            // Start streaming on first audio data (lazy initialization)
+            // Check if previous streaming task completed and reset flag
+            if (_streamingTask?.IsCompleted == true)
+            {
+                Console.WriteLine("🔄 Vorige streaming task voltooid - flag gereset voor herstart");
+                _isStreamingActive = false;
+            }
+
+            // Start streaming on first audio data (lazy initialization) or restart after completion
             if (!_isStreamingActive && _streamingCts != null && !_streamingCts.IsCancellationRequested)
             {
                 _isStreamingActive = true;
-                _streamingTask = Task.Run(() => ProcessStreamingRecognitionAsync(_streamingCts.Token));
+                _streamingTask = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await ProcessStreamingRecognitionAsync(_streamingCts.Token);
+                    }
+                    finally
+                    {
+                        // Always reset flag when task completes
+                        _isStreamingActive = false;
+                        Console.WriteLine("🔄 Streaming task afgerond - ready for restart");
+                    }
+                });
                 Console.WriteLine("🔊 Google Speech-to-Text streaming gestart met audio data...");
             }
 
@@ -203,6 +222,18 @@ namespace TranscribeApp.Services
                                 // Reset interim tracking
                                 lastInterimText = "";
                                 lastInterimTime = DateTime.MinValue;
+
+                                // Schedule stream restart after final result
+                                // Google Speech V2 typically closes the stream after final results
+                                Task.Run(async () =>
+                                {
+                                    await Task.Delay(100); // Brief delay
+                                    if (!cancellationToken.IsCancellationRequested)
+                                    {
+                                        Console.WriteLine("🔄 Scheduling stream restart na finale transcriptie...");
+                                        _isStreamingActive = false; // Allow restart
+                                    }
+                                });
                             }
                             else
                             {
